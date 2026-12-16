@@ -1,59 +1,90 @@
-"""Client for sending messages to and receiving updates from Telegram."""
+import os
+from typing import List, Optional, Union
+from dotenv import load_dotenv
+from telegram import Bot
 
-import json
-from urllib.request import Request, urlopen
+load_dotenv()
+
+ChatID = Union[str, int]
 
 
 class TelegramBot:
-    """Small synchronous client for the Telegram Bot API."""
+    """Wrapper dùng thư viện python-telegram-bot (async) để gửi thông báo."""
 
-    API_BASE_URL = "https://api.telegram.org"
-
-    def __init__(self, token=None, request_timeout=10):
-        if token is None:
-            try:
-                from config.settings import TELEGRAM_BOT_TOKEN
-            except ModuleNotFoundError as error:
-                if error.name != "config":
-                    raise
-                from src.config.settings import TELEGRAM_BOT_TOKEN
-
-            token = TELEGRAM_BOT_TOKEN
-
-        if not token or not token.strip():
-            raise ValueError("Telegram bot token is required")
-
-        self.token = token
-        self.request_timeout = request_timeout
-
-    def send_message(self, chat_id, text):
-        """Send a text message and return Telegram's message object."""
-        if not text or not text.strip():
-            raise ValueError("Message text must not be empty")
-
-        return self._call_api("sendMessage", {"chat_id": chat_id, "text": text})
-
-    def get_updates(self, offset=None, poll_timeout=0):
-        """Fetch pending bot updates, optionally starting at an update offset."""
-        payload = {"timeout": poll_timeout}
-        if offset is not None:
-            payload["offset"] = offset
-
-        return self._call_api("getUpdates", payload)
-
-    def _call_api(self, method, payload):
-        url = "{}/bot{}/{}".format(self.API_BASE_URL, self.token, method)
-        request = Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
+    def __init__(
+        self,
+        token: Optional[str] = None,
+        default_chat_id: Optional[ChatID] = None,
+    ) -> None:
+        self.token = (token or os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+        chat_id = default_chat_id if default_chat_id is not None else os.getenv("TELEGRAM_CHAT_ID")
+        self.default_chat_id: Optional[ChatID] = (
+            str(chat_id).strip() if chat_id is not None and str(chat_id).strip() else None
         )
 
-        with urlopen(request, timeout=self.request_timeout) as response:
-            result = json.loads(response.read().decode("utf-8"))
+        if not self.token:
+            raise ValueError("Thiếu TELEGRAM_BOT_TOKEN. Hãy truyền vào hoặc đặt trong file .env.")
 
-        if not result.get("ok"):
-            raise RuntimeError(result.get("description", "Telegram API request failed"))
+    def _resolve_chat_id(self, chat_id: Optional[ChatID] = None) -> ChatID:
+        target = chat_id if chat_id is not None else self.default_chat_id
+        if target is None or str(target).strip() == "":
+            raise ValueError("Thiếu chat_id. Hãy truyền chat_id hoặc đặt TELEGRAM_CHAT_ID trong .env.")
+        return target
 
-        return result.get("result")
+    async def get_me(self):
+        """Kiểm tra token và lấy thông tin bot."""
+        async with Bot(token=self.token) as bot:
+            return await bot.get_me()
+
+    async def get_updates(self, offset: Optional[int] = None, limit: int = 20):
+        """Lấy cập nhật gần nhất để tìm chat_id."""
+        async with Bot(token=self.token) as bot:
+            return await bot.get_updates(offset=offset, limit=limit)
+
+    async def send_message(
+        self,
+        text: str,
+        chat_id: Optional[ChatID] = None,
+        parse_mode: Optional[str] = None,
+        disable_notification: bool = False,
+    ):
+        """Gửi tin nhắn văn bản tới chat_id (mặc định là bản thân)."""
+        target_chat_id = self._resolve_chat_id(chat_id)
+        async with Bot(token=self.token) as bot:
+            return await bot.send_message(
+                chat_id=target_chat_id,
+                text=text,
+                parse_mode=parse_mode,
+                disable_notification=disable_notification,
+            )
+
+    async def send_alert(
+        self,
+        title: str,
+        detail: str = "",
+        chat_id: Optional[ChatID] = None,
+    ):
+        """Gửi thông báo cảnh báo có tiêu đề và nội dung."""
+        message = f"[ALERT] {title}" if not detail else f"[ALERT] {title}\n\n{detail}"
+        return await self.send_message(text=message, chat_id=chat_id)
+
+    async def send_error(
+        self,
+        error: Union[str, Exception],
+        chat_id: Optional[ChatID] = None,
+    ):
+        """Gửi thông báo lỗi."""
+        detail = f"{type(error).__name__}: {error}" if isinstance(error, Exception) else str(error)
+        return await self.send_message(text=f"[ERROR]\n{detail}", chat_id=chat_id)
+
+    async def send_document(
+        self,
+        file_path: str,
+        caption: Optional[str] = None,
+        chat_id: Optional[ChatID] = None,
+    ):
+        """Gửi file (log, báo cáo, csv...) qua Telegram."""
+        target_chat_id = self._resolve_chat_id(chat_id)
+        async with Bot(token=self.token) as bot:
+            with open(file_path, "rb") as f:
+                return await bot.send_document(chat_id=target_chat_id, document=f, caption=caption)
