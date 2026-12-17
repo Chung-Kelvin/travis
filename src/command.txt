@@ -1,0 +1,7 @@
+#Các lệnh chạy
+#
+Lệnh chạy convert csv sang parquet
+python -m src.data.convert_to_parquet
+
+Lệnh chạy clean data
+python -m src.data.clean_data
